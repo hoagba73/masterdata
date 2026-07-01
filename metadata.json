@@ -1,0 +1,6 @@
+{
+  "name": "AMS Data Pipeline AI",
+  "description": "ETL Pipeline AI Interface for automating Maximo MxLoader data extraction and transformation from Excel files.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
