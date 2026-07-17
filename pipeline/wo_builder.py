@@ -12,8 +12,8 @@ VERIFIED DATA STRUCTURE (from file mẫu MxLoader_20 máy...):
 """
 from __future__ import annotations
 
-from collections import defaultdict
-from datetime import datetime
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,12 +33,40 @@ def parse_date(value: Any) -> datetime | None:
     if isinstance(value, str):
         # Handle +00:00 or .000 etc
         val_str = value.split("+")[0].split(".")[0].strip() if "+" in str(value) else value.strip()
-        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y", "%b.%Y", "%b %Y", "%b-%Y"):
+        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%b.%Y", "%b %Y", "%b-%Y"):
             try:
                 return datetime.strptime(val_str, fmt)
             except ValueError:
                 continue
     return None
+
+
+def smart_filter_date(dates: list) -> datetime | None:
+    """Chọn ngày đại diện tốt nhất từ danh sách (có thể chứa None).
+
+    Bước 1: Lọc bỏ None. Nếu rỗng → None (không tạo WO).
+    Bước 2: Lọc ngày tương lai bất hợp lý (> hôm nay + 30 ngày).
+            Vì kết quả bảo dưỡng đã xảy ra, ngày tương lai xa là lỗi gõ nhầm.
+            Nếu sau lọc vẫn còn ngày → dùng tập đã lọc.
+            Nếu tất cả đều bị lọc → fallback về tập Bước 1 (không mất WO).
+    Bước 3: MODE – lấy ngày xuất hiện nhiều nhất.
+    Bước 4: MAX – phân xử khi hòa, lấy ngày lớn nhất.
+    """
+    # Bước 1
+    valid = [d for d in dates if d is not None]
+    if not valid:
+        return None
+
+    # Bước 2
+    cutoff = datetime.now() + timedelta(days=30)
+    reasonable = [d for d in valid if d <= cutoff]
+    pool = reasonable if reasonable else valid
+
+    # Bước 3 + 4
+    freq = Counter(pool)
+    max_count = max(freq.values())
+    candidates = [d for d, c in freq.items() if c == max_count]
+    return max(candidates)
 
 
 def format_iso(dt: datetime) -> str:
@@ -57,7 +85,9 @@ def _get_headers(ws: Worksheet, header_row: int = 1) -> list[str]:
 
 def normalize_name(s: str) -> str:
     import re
+    import unicodedata
     s = str(s)
+    s = unicodedata.normalize('NFC', s)
     # Bước 1: Strip newline, tab và các whitespace đặc biệt
     s = s.replace("\n", " ").replace("\r", " ").replace("\t", " ")
     s = s.strip().lower()
@@ -66,45 +96,78 @@ def normalize_name(s: str) -> str:
     s = s.replace("kế  hoạch", "hướng dẫn")
     # Bước 3: Xóa khoảng trắng thừa (kể cả khoảng trắng sau dấu _ do newline gây ra)
     s = re.sub(r'_\s+', '_', s)   # "_  MÁY" → "_MÁY"
+    s = re.sub(r'_+', '_', s)    # "__" → "_"
     s = re.sub(r'\s+', ' ', s)    # nhiều khoảng trắng → 1
     return s
 
 
 def _fuzzy_match(macro_name: str, pm_desc: str) -> bool:
-    """Fuzzy matching to handle cases where PM description has extra machine suffix (e.g. 'dlg-2r2', 'part center')."""
+    """Fuzzy matching that strictly enforces frequency suffix but allows punctuation/spacing typos in the base name."""
     if macro_name == pm_desc:
         return True
     
     m_parts = macro_name.split("_")
     p_parts = pm_desc.split("_")
     
-    if len(m_parts) >= 3 and len(p_parts) >= 3:
-        if m_parts[0] == p_parts[0] and m_parts[-1] == p_parts[-1]:
-            m_mid = "_".join(m_parts[1:-1])
-            p_mid = "_".join(p_parts[1:-1])
-            # Extra suffix in PM desc
-            if p_mid.startswith(m_mid):
-                return True
-            # Or subset matching
-            m_words = set(m_mid.split())
-            p_words = set(p_mid.split())
-            if m_words.issubset(p_words):
-                return True
+    # Must have frequency suffix and it must match exactly
+    if len(m_parts) >= 2 and len(p_parts) >= 2:
+        if m_parts[-1] != p_parts[-1]:
+            return False
+
+    def clean_words(s):
+        import re
+        s = s.replace('_', ' ')
+        s = re.sub(r'[^\w\s]', ' ', s)
+        words = set(s.split())
+        noise = {"pscm", "part", "center", "dlg"}
+        return words - noise
+
+    # Compare the base name (everything except the last frequency part)
+    m_base = "_".join(m_parts[:-1]) if len(m_parts) >= 2 else macro_name
+    p_base = "_".join(p_parts[:-1]) if len(p_parts) >= 2 else pm_desc
+    
+    if m_base == p_base or m_base.startswith(p_base) or p_base.startswith(m_base):
+        return True
+        
+    m_w = clean_words(m_base)
+    p_w = clean_words(p_base)
+    if m_w.issubset(p_w) or p_w.issubset(m_w):
+        return True
+        
+    # Flat string comparison (ignoring spaces and punctuation entirely)
+    import re
+    m_flat = re.sub(r'[\W_]+', '', m_base)
+    p_flat = re.sub(r'[\W_]+', '', p_base)
+    # Remove noise words from flat string as well
+    for noise in ["pscm", "part", "center", "dlg"]:
+        m_flat = m_flat.replace(noise, "")
+        p_flat = p_flat.replace(noise, "")
+    
+    if m_flat == p_flat or (m_flat and p_flat and (m_flat in p_flat or p_flat in m_flat)):
+        return True
+        
     return False
 
 
-def resolve_inspform(asset: str, macro_name: str, inspform_lookup: dict[tuple, str]) -> tuple[str, str]:
-    """Resolves inspformnum using exact match first, then fuzzy match. Returns (inspformnum, matched_pm_name)."""
+def clean_asset(s: str) -> str:
+    import re
+    s = str(s).upper()
+    return re.sub(r'^(PTF-FM-PEG-|EG-|PTF-)', '', s)
+
+def resolve_inspform(asset: str, macro_name: str, inspform_lookup: dict[tuple, str]) -> tuple[str, str, str]:
+    """Resolves inspformnum using exact match first, then fuzzy match. Returns (inspformnum, matched_pm_name, matched_asset)."""
     norm_m = normalize_name(macro_name)
     if (asset, norm_m) in inspform_lookup:
-        return inspform_lookup[(asset, norm_m)], norm_m
+        return inspform_lookup[(asset, norm_m)], norm_m, asset
     
-    # Fuzzy match
+    # Fuzzy match Asset AND Name
+    asset_c = clean_asset(asset)
     for (a, pm_desc), jp in inspform_lookup.items():
-        if a == asset:
-            if _fuzzy_match(norm_m, pm_desc):
-                return jp, pm_desc
-    return "", ""
+        if clean_asset(a) == asset_c:
+            if norm_m == pm_desc or _fuzzy_match(norm_m, pm_desc):
+                return jp, pm_desc, a
+                
+    return "", "", ""
 
 
 def _build_inspform_lookup(wb: openpyxl.Workbook) -> dict[tuple, str]:
@@ -180,11 +243,24 @@ def _build_macro_nhap(wb_in: openpyxl.Workbook, wb_out: openpyxl.Workbook) -> No
     Mỗi dòng SE trong Macro → 1 dòng riêng trong Macro_nháp (giữ nguyên, không gộp)
     vì mỗi dòng là 1 hạng mục đo lường khác nhau.
     """
-    if "Macro" not in wb_in.sheetnames:
-        print("  ⚠ Không tìm thấy sheet 'Macro' trong file. Bỏ qua bước tạo Macro_nháp.")
+    macro_sheet_name = None
+    for name in ["Macro", "Tổng hợp Macro", "Tổng hợp Macro máy"]:
+        if name in wb_in.sheetnames:
+            macro_sheet_name = name
+            break
+        # Tìm sheet bị thừa khoảng trắng ở đầu/cuối
+        for actual in wb_in.sheetnames:
+            if actual.strip() == name:
+                macro_sheet_name = actual
+                break
+        if macro_sheet_name:
+            break
+            
+    if not macro_sheet_name:
+        print("  ⚠ Không tìm thấy sheet 'Macro' hay 'Tổng hợp Macro' trong file. Bỏ qua bước tạo Macro_nháp.")
         return
 
-    macro_ws = wb_in["Macro"]
+    macro_ws = wb_in[macro_sheet_name]
     macro_headers = [str(c) if c else "" for c in next(macro_ws.iter_rows(min_row=1, max_row=1, values_only=True))]
 
     # Tìm cột FIELDTYPE (thường col 5)
@@ -256,7 +332,7 @@ def _read_macro_rows(wb: openpyxl.Workbook, inspform_lookup: dict[tuple, str], m
         name = str(r[1]).strip() if r[1] else ""
         if not assetnum:
             continue
-        inspformnum, matched_pm = resolve_inspform(assetnum, name, inspform_lookup)
+        inspformnum, matched_pm, matched_asset = resolve_inspform(assetnum, name, inspform_lookup)
 
         date_kq: list[tuple] = []   # [(col_idx, datetime, kq_value), ...]
         for i in range(1, 13):
@@ -344,24 +420,6 @@ def build_import_wo(
     headers = [str(c).upper() for c in next(macro_ws.iter_rows(min_row=1, max_row=1, values_only=True))]
     offset = 3 if len(headers) > 2 and "FREQUENCY" in headers[2] else 0
 
-    with open(r"D:\file output\debug.txt", "w", encoding="utf-8") as f_debug:
-        f_debug.write(f"Headers: {headers}\n")
-        f_debug.write(f"Calculated offset: {offset}\n")
-        # Quét toàn bộ để tìm data khác None từ cột 5 trở đi
-        found_data = 0
-        for i, r in enumerate(macro_ws.iter_rows(min_row=2, values_only=True)):
-            row_data = []
-            for col_idx in range(5, len(r)):
-                if r[col_idx] is not None and str(r[col_idx]).strip() != "":
-                    row_data.append((col_idx, type(r[col_idx]).__name__, r[col_idx]))
-            if row_data:
-                f_debug.write(f"Row {i+2} data: {row_data}\n")
-                found_data += 1
-                if found_data >= 15:  # Chỉ log 15 dòng có data để tránh file quá to
-                    break
-        if found_data == 0:
-            f_debug.write("NO DATA FOUND IN ANY ROW FROM COLUMN 5 ONWARDS!\n")
-
     for r in macro_ws.iter_rows(min_row=2, values_only=True):
         if not any(r):
             continue
@@ -397,14 +455,11 @@ def build_import_wo(
     wo_keys: list[tuple] = []
     wo_key_date: dict[tuple, datetime] = {}
     wo_key_pm: dict[tuple, str] = {}  # (assetnum, inspformnum, round_idx) -> matched_pm
+    wo_key_asset: dict[tuple, str] = {}  # (assetnum, inspformnum, round_idx) -> matched_asset
     unmatched_names: list[tuple[str, str]] = []  # (assetnum, name) không tìm được PM
 
     for (assetnum, name) in seen_keys:
-        inspformnum, matched_pm = resolve_inspform(assetnum, name, inspform_lookup)
-
-        # Cảnh báo nếu không tìm được PM match
-        if not inspformnum:
-            unmatched_names.append((assetnum, name))
+        inspformnum, matched_pm, matched_asset = resolve_inspform(assetnum, name, inspform_lookup)
 
         date_lists = name_date_groups[(assetnum, name)]
         max_cols = max(len(dl) for dl in date_lists) if date_lists else 0
@@ -418,28 +473,22 @@ def build_import_wo(
             if not dates_for_round:
                 continue
 
-            # Dùng MODE (ngày hoặc None xuất hiện nhiều nhất)
-            from collections import Counter
-            date_counter = Counter(dates_for_round)
-            mode_count = date_counter.most_common(1)[0][1]
-            
-            # Lấy các giá trị đạt mode_count
-            mode_candidates = [d for d, cnt in date_counter.items() if cnt == mode_count]
-            
-            # Ưu tiên None nếu None nằm trong số các mode (hòa thì nghiêng về không tạo)
-            if None in mode_candidates:
-                mode_date = None
-            else:
-                mode_date = min(mode_candidates)
-
+            # Smart Filter: lọc None → lọc tương lai → MODE → MAX
+            # Chỉ cần ít nhất 1 dòng có ngày là tạo WO
+            mode_date = smart_filter_date(dates_for_round)
             if mode_date is None:
-                # Nếu đa số (hoặc hòa đa số) là cột trống → không tạo WO
+                # Không có dòng nào có ngày → không tạo WO cho lần này
                 continue
 
             wo_key = (assetnum, inspformnum, round_idx)
             wo_keys.append(wo_key)
             wo_key_date[wo_key] = mode_date
             wo_key_pm[wo_key] = matched_pm  # Lưu matched_pm để tra cứu pm_info sau
+            wo_key_asset[wo_key] = matched_asset
+            
+            # Cảnh báo nếu không tìm được PM match nhưng lại CÓ tạo WO (do có ngày)
+            if not inspformnum and (assetnum, name) not in unmatched_names:
+                unmatched_names.append((assetnum, name))
 
     # In cảnh báo sau khi xử lý xong tất cả
     if unmatched_names:
@@ -467,7 +516,8 @@ def build_import_wo(
 
         # Dùng matched_pm đã lưu sẵn khi build wo_keys (tránh reverse-lookup fragile)
         matched_pm = wo_key_pm.get(wo_key, "")
-        pm_info = pm_info_lookup.get((assetnum, matched_pm), {})
+        matched_asset = wo_key_asset.get(wo_key, assetnum)
+        pm_info = pm_info_lookup.get((matched_asset, matched_pm), {})
 
         row_dict = {
             "ASSETNUM": assetnum,
@@ -538,8 +588,7 @@ def build_kqbd_thong_so(
             "field_num": srcf,
         })
 
-    if len(macro_rows) != len(cond_rows):
-        print(f"WARNING: Macro rows ({len(macro_rows)}) != Condition rows ({len(cond_rows)}). Zipping.")
+
 
     kq_headers = _get_headers(kqbd_ws, 2)
     col_map = {h: idx + 1 for idx, h in enumerate(kq_headers)}
@@ -783,4 +832,6 @@ def process_wo_sheets(
     wb_out.save(str(output_path))
     wb_out.close()
     status("✅ Hoàn tất!")
+    
+    return len(wo_mapping)
 

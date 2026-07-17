@@ -94,7 +94,7 @@ def main():
         base_name = input_path.stem
         if base_name.endswith("_Final"):
             base_name = base_name[:-6]
-        out_dir = Path(r"D:\file output")
+        out_dir = Path(r"D:\data chạy tool\output kqbd")
         out_dir.mkdir(parents=True, exist_ok=True)
         output_path = out_dir / f"{base_name}_Final{input_path.suffix}"
         counter = 1
@@ -144,12 +144,21 @@ def main():
     def run_worker():
         try:
             from pipeline.wo_builder import process_wo_sheets
-            process_wo_sheets(
+            wo_count = process_wo_sheets(
                 input_path, output_path, wonum, siteid,
                 progress_callback=on_progress,
                 cancel_check=is_cancelled
             )
-            root.after(0, lambda: finish_success())
+            
+            final_output_path = output_path
+            if wo_count > 0:
+                last_wonum = wonum + wo_count - 1
+                new_name = f"{output_path.stem} WO từ {wonum}-{last_wonum}{output_path.suffix}"
+                final_output_path = output_path.with_name(new_name)
+                if output_path.exists():
+                    output_path.rename(final_output_path)
+                    
+            root.after(0, lambda: finish_success(final_output_path))
         except InterruptedError:
             root.after(0, lambda: finish_cancelled())
         except Exception as e:
@@ -158,11 +167,11 @@ def main():
             e_str = str(e)
             root.after(0, lambda: finish_error(e_str, err_msg))
 
-    def finish_success():
+    def finish_success(final_path):
         pbar.stop()
         prog_win.destroy()
         root.destroy()
-        print(f"\n✅ Thành công! File đã lưu tại: {output_path}")
+        print(f"\n✅ Thành công! File đã lưu tại: {final_path}")
 
     def finish_cancelled():
         pbar.stop()

@@ -156,7 +156,16 @@ def build_mxloader(
     wb = openpyxl.load_workbook(output_path)
 
     # Sheet Macro
-    macro_ws = wb["Macro"]
+    macro_sheet_name = "Macro"
+    for name in ["Macro", "Tổng hợp Macro", "Tổng hợp Macro máy"]:
+        if name in wb.sheetnames:
+            macro_sheet_name = name
+            break
+    if macro_sheet_name not in wb.sheetnames:
+        print(f"Lỗi: Không tìm thấy sheet {macro_sheet_name}")
+        return
+
+    macro_ws = wb[macro_sheet_name]
     _clear_sheet_data(macro_ws, 2)
     macro_ws.cell(1, 1, "Mã tài sản")
     for i, header in enumerate(MACRO_HEADERS, start=1):
