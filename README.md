@@ -1,6 +1,11 @@
 # Tool Xử Lý Dữ Liệu Bảo Dưỡng & Kiểm Định (Maximo MxLoader)
 
-Dự án này chứa các công cụ tự động hóa việc tạo file Excel định dạng MxLoader (Maximo) từ các file báo cáo đầu vào (Macro). Tool giúp chuyển đổi dữ liệu, tự động ghép nối mã tài sản và sinh ra các sheet cần thiết để import trực tiếp lên hệ thống Maximo.
+Dự án này chứa các công cụ tự động hóa việc tạo file Excel định dạng MxLoader (Maximo) từ các file báo cáo đầu vào (Macro). 
+Tool giúp chuyển đổi dữ liệu, tự động ghép nối mã tài sản và sinh ra các sheet cần thiết để import trực tiếp lên hệ thống Maximo.
+
+> 📐 Xem luồng hoạt động chi tiết của từng tool tại [ARCHITECTURE.md](./ARCHITECTURE.md)
+
+---
 
 ## Yêu cầu cài đặt (Prerequisites)
 1. Cài đặt Python 3.9+ (nhớ chọn Add to PATH khi cài).
@@ -35,6 +40,25 @@ Hiện tại dự án cung cấp **2 công cụ (tool) độc lập** phục v�
 - **Câu lệnh khởi chạy:**
   ```bash
   python -m scripts.generate_kiemdinh
+  ```
+### 3. Tool SỰ CỐ (`suco_tool`)
+- **Mục đích:** Xử lý và mapping dữ liệu phiếu yêu cầu bảo trì / sự cố sang file import MxLoader.
+- **Kết quả đầu ra:** 
+  - Tạo ra 3 sheet: `SR_MC`, `WO_MC`, và `LABOR_MC`.
+  - Được tự động lưu vào thư mục: `D:\data chạy tool\output sự cố\`.
+- **Câu lệnh khởi chạy:**
+  ```bash
+  python suco_tool.py
+  ```
+
+### 4. Tool HẠNG MỤC (`generate_hangmuc`)
+- **Mục đích:** Xử lý và tạo cấu trúc cây hạng mục (Job Plan) kèm mã số phân loại.
+- **Kết quả đầu ra:** 
+  - Tạo ra các sheet cấu trúc: `Macro`, `Macro_nhap`, `Import PM`, `Condition`, v.v.
+  - Được tự động lưu vào thư mục: `D:\data chạy tool\output hạng mục\`.
+- **Câu lệnh khởi chạy:**
+  ```bash
+  python Tool_hangmuc\generate_hangmuc.py
   ```
 
 ---

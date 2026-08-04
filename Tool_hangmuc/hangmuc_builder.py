@@ -171,71 +171,268 @@ class FormData:
         return _s(self.machine.field_type).upper()
 
 
+# ─── Smart column detection helpers ──────────────────────────────────────────
+# Tên cột chuẩn và các alias có thể gặp trong thực tế (case-insensitive, strip)
+_COL_ALIASES: dict[str, list[str]] = {
+    'field':   ['field', 'loại', 'fieldtype'],
+    'no':      ['no', 'stt', 'số thứ tự', 'số tt', '#'],
+    'section': ['section', 'hạng mục kiểm tra', 'hạng mục lớn', 'mục kiểm tra', 'items', 'nhóm', 'danh mục'],
+    'content': ['content', 'nội dung kiểm tra', 'nội dung', 'mô tả', 'description'],
+    'method':  ['method', 'phương pháp kiểm tra', 'phương pháp', 'pp kiểm tra'],
+    'standard':['standard', 'tiêu chuẩn', 'tc', 'tiêu chuan'],
+    'lower':   ['lower', 'ngưỡng dưới', 'min', 'giới hạn dưới', 'gtnn'],
+    'upper':   ['upper', 'ngưỡng trên', 'max', 'giới hạn trên', 'gtln'],
+    'unit':    ['unit', 'đơn vị', 'don vi', 'đvt', 'thông số đo'],
+}
+
+# Pattern nhận dạng mã tài sản (mở rộng hơn, không giới hạn prefix cứng)
+import re as _re
+_ASSET_PATTERN = _re.compile(
+    r'^(?:PTF|NBF|HVN|AE|FM|MC|PE|GN|AO|DG)[-_].+',
+    _re.IGNORECASE
+)
+
+# Độ dài tối đa của 1 ô để xem là header (tránh match vào ô mô tả dài)
+_MAX_HEADER_CELL_LEN = 40
+
+
+def _find_col(header_row: tuple, key: str) -> int:
+    """
+    Tìm index cột trong header_row khớp với key (dựa trên _COL_ALIASES).
+    Chỉ xét các ô ngắn (≤ _MAX_HEADER_CELL_LEN) để tránh match nhầm
+    vào ô mô tả dài chứa substring trùng.
+    Với ô dài nhiều dòng, chỉ kiểm tra DÒNG ĐẦU TIÊN.
+    Ưu tiên: exact match > startswith > substring > first-line match.
+    Trả về -1 nếu không tìm thấy.
+    """
+    aliases = _COL_ALIASES.get(key, [key])
+
+    # Pass 1: exact match (sau khi strip/lower) — chỉ ô ngắn
+    for idx, cell in enumerate(header_row):
+        s = str(cell).strip().lower() if cell is not None else ''
+        if len(s) > _MAX_HEADER_CELL_LEN or not s:
+            continue
+        for alias in aliases:
+            if s == alias:
+                return idx
+
+    # Pass 2: startswith match — chỉ ô ngắn
+    for idx, cell in enumerate(header_row):
+        s = str(cell).strip().lower() if cell is not None else ''
+        if len(s) > _MAX_HEADER_CELL_LEN or not s:
+            continue
+        for alias in aliases:
+            if s.startswith(alias):
+                return idx
+
+    # Pass 3: substring match — chỉ ô ngắn
+    for idx, cell in enumerate(header_row):
+        s = str(cell).strip().lower() if cell is not None else ''
+        if len(s) > _MAX_HEADER_CELL_LEN or not s:
+            continue
+        for alias in aliases:
+            if alias in s:
+                return idx
+
+    # Pass 4: ô DÀI nhiều dòng — chỉ kiểm tra dòng đầu tiên
+    # (Ví dụ: "Ngưỡng dưới \n (Thông số đo mốc ở dưới)\n(Max-Min <2000)")
+    for idx, cell in enumerate(header_row):
+        s = str(cell).strip().lower() if cell is not None else ''
+        if len(s) <= _MAX_HEADER_CELL_LEN or not s:
+            continue  # ô ngắn đã xử lý ở trên
+        first_line = s.split('\n')[0].strip()
+        if not first_line:
+            continue
+        for alias in aliases:
+            if first_line.startswith(alias):
+                return idx
+
+    return -1
+
+
+# Các label tần suất dùng để nhận diện dòng frequency header
+_FREQ_LABELS = {'hàng ngày', 'hàng tuần', '1 tháng', '2 tháng', '3 tháng',
+                '4 tháng', '6 tháng', '1 năm', '2 năm', '3 năm'}
+
+
+def _detect_columns_multirow(rows: list[tuple], search_up_to: int = 6):
+    """
+    Dò tìm vị trí cột trên NHIỀU dòng header (multi-row header).
+    File thực tế thường có header phức tạp:
+      Row 1: Field, No, Items, ..., Ngưỡng dưới, Ngưỡng trên, Thông số đo
+      Row 2: ..., Hạng mục kiểm tra, Nội dung kiểm tra, Phương pháp kiểm tra, Tiêu chuẩn
+      Row 3: ..., Hàng ngày, Hàng tuần, 1 tháng, ...
+
+    Trả về dict {key: col_index} và data_start (dòng đầu tiên của data).
+    """
+    keys = ['field', 'no', 'section', 'content', 'method', 'standard', 'lower', 'upper', 'unit']
+    col_map: dict[str, int] = {}
+    last_header_row = -1
+
+    for ri, r in enumerate(rows[:search_up_to]):
+        if r is None:
+            continue
+        for key in keys:
+            if key in col_map:
+                continue  # Đã tìm thấy rồi, skip
+            col_idx = _find_col(r, key)
+            if col_idx >= 0:
+                col_map[key] = col_idx
+                if ri > last_header_row:
+                    last_header_row = ri
+
+    # Cũng scan dòng tần suất (Hàng ngày, 1 tháng...) để xác định data_start chính xác
+    for ri, r in enumerate(rows[:search_up_to]):
+        if r is None:
+            continue
+        for cell in r:
+            s = str(cell).strip().lower() if cell is not None else ''
+            if s in _FREQ_LABELS:
+                if ri > last_header_row:
+                    last_header_row = ri
+                break  # Tìm thấy 1 label là đủ cho dòng này
+
+    # data_start: dòng ngay sau dòng header cuối cùng
+    data_start = last_header_row + 1 if last_header_row >= 0 else 4
+
+    return col_map, data_start
+
+
+def _detect_machine_info(rows: list[tuple], search_up_to: int = 5):
+    """
+    Dò tìm tên máy và mã tài sản trong các dòng đầu file.
+    Hỗ trợ:
+      - Format 'Tên máy: ...' / 'Mã máy: ...' (có thể ở bất kỳ dòng nào trong search_up_to)
+      - Format tự do: ô đầu tiên = tên máy, dò cột khác cho mã tài sản
+    Trả về (machine_name, asset_code) hoặc ('', '') nếu không tìm được.
+    """
+    machine_name = ''
+    asset_code = ''
+
+
+    # Pass 1: Tìm dạng "Tên máy: ..." và "Mã máy: ..."
+    for r in rows[:search_up_to]:
+        if r is None:
+            continue
+        for cell in r:
+            if cell is None:
+                continue
+            s = str(cell).strip()
+            sl = s.lower()
+            if ('tên máy' in sl or 'ten may' in sl or 'tên thiết bị' in sl or 'ten thiet bi' in sl) and ':' in s and not machine_name:
+                machine_name = s.split(':', 1)[-1].strip()
+            if ('mã máy' in sl or 'ma may' in sl or 'mã tài sản' in sl or 'asset' in sl or 'mã số quản lý' in sl or 'ma so quan ly' in sl) and ':' in s and not asset_code:
+                candidate = s.split(':', 1)[-1].strip()
+                if candidate:
+                    asset_code = candidate
+
+
+    if machine_name and asset_code:
+        return machine_name, asset_code
+
+    # Pass 2: Dò tự do — tìm ô match asset pattern, lấy ô đầu cùng dòng làm tên
+    for r in rows[:search_up_to]:
+        if r is None:
+            continue
+        found_asset = ''
+        for cell in r:
+            s = _s(cell)
+            if _ASSET_PATTERN.match(s):
+                found_asset = s
+                break
+        if found_asset:
+            # Lấy ô đầu tiên không rỗng và không phải mã tài sản làm tên máy
+            candidate_name = ''
+            for cell in r:
+                s = _s(cell)
+                if s and not _ASSET_PATTERN.match(s) and 'tên' not in s.lower():
+                    candidate_name = s
+                    break
+            if not machine_name and candidate_name:
+                machine_name = candidate_name
+            if not asset_code:
+                asset_code = found_asset
+            if machine_name and asset_code:
+                return machine_name, asset_code
+
+    # Pass 3: Dò toàn bộ ô trong search_up_to dòng cho asset code nếu vẫn chưa có
+    if not asset_code:
+        for r in rows[:search_up_to]:
+            if r is None:
+                continue
+            for cell in r:
+                s = _s(cell)
+                if _ASSET_PATTERN.match(s):
+                    asset_code = s
+                    break
+            if asset_code:
+                break
+
+    return machine_name, asset_code
+
+
 # ─── Parse raw sheet ──────────────────────────────────────────────────────────
 def parse_raw_sheet(ws) -> MachineData | None:
     machine = MachineData()
     rows = list(ws.iter_rows(values_only=True))
-    if len(rows) < 5:
+    if len(rows) < 3:
         return None
 
-    # ── Nhận diện tên máy & mã máy (hỗ trợ 2 format) ──────────────────────────
-    # Format cũ  : Row 1 có các ô chứa "Tên máy: ..." và "Mã máy: ..."
-    # Format mới : A1 = tên máy (chuỗi bất kỳ), D1 = mã tài sản (PTF-...)
-    r1 = rows[0]
-    for cell in r1:
-        if cell:
-            s = str(cell)
-            if 'Tên máy' in s and ':' in s:
-                machine.machine_name = s.split(':', 1)[-1].strip()
-            elif 'Mã máy' in s and ':' in s:
-                machine.asset_code = s.split(':', 1)[-1].strip()
-
-    if not machine.machine_name or not machine.asset_code:
-        # Thử format mới: A1 = tên máy, dò cột có mã tài sản (dạng PTF-... hoặc NBF-...)
-        import re
-        a1 = _s(r1[0]) if r1 and len(r1) > 0 else ''
-        asset_pattern = re.compile(r'^(PTF|NBF|HVN)[-_].+', re.IGNORECASE)
-        found_asset = ''
-        for cell in r1:
-            s = _s(cell)
-            if asset_pattern.match(s):
-                found_asset = s
-                break
-        if a1 and found_asset:
-            machine.machine_name = a1.strip()
-            machine.asset_code = found_asset.strip()
-
+    # ── Nhận diện tên máy & mã máy (thông minh, dò nhiều dòng) ────────────────
+    machine.machine_name, machine.asset_code = _detect_machine_info(rows, search_up_to=5)
     if not machine.machine_name or not machine.asset_code:
         return None
 
-    # ── Xác định dòng bắt đầu data ──────────────────────────────────────────────
-    # Format cũ: data từ row 5 (index 4)
-    # Format mới: row 2 = header, row 3-4 = sub-header, row 5 = data → cùng index 4
-    data_start = 4
-    # Nếu row 2 (index 1) chứa 'Field' hoặc 'No' → format mới, data vẫn từ row 5
-    # Không cần thay đổi data_start
+    # ── Tìm vị trí cột trên nhiều dòng header ────────────────────────────────
+    col_map, data_start = _detect_columns_multirow(rows, search_up_to=6)
+
+    col_field   = col_map.get('field', -1)
+    col_no      = col_map.get('no', -1)
+    col_section = col_map.get('section', -1)
+    col_content = col_map.get('content', -1)
+    col_method  = col_map.get('method', -1)
+    col_std     = col_map.get('standard', -1)
+    col_lower   = col_map.get('lower', -1)
+    col_upper   = col_map.get('upper', -1)
+    col_unit    = col_map.get('unit', -1)
+
+    # Fallback: nếu hầu hết cột không tìm thấy, dùng index cứng
+    found_count = sum(1 for v in col_map.values() if v >= 0)
+    if found_count < 3:
+        col_field, col_no, col_section = 0, 1, 2
+        col_content, col_method, col_std = 3, 4, 5
+        col_lower, col_upper, col_unit = 6, 7, 8
+        data_start = 4
+
+
+    def _get(row, col, fallback=None):
+        """Lấy giá trị ô an toàn theo cột đã detect."""
+        if col < 0 or len(row) <= col:
+            return fallback
+        return row[col]
 
     last_section = ""
     for row_idx in range(data_start, len(rows)):
         r = rows[row_idx]
-        if not r or len(r) < 4:
+        if not r or len(r) < 2:
             continue
-        field   = _s(r[0] if len(r) > 0 else None)
-        no_val  = r[1] if len(r) > 1 else None
-        raw_sec = _s(r[2] if len(r) > 2 else None)
-        
+
+        field   = _s(_get(r, col_field))
+        no_val  = _get(r, col_no)
+        raw_sec = _s(_get(r, col_section))
+
         if raw_sec:
             last_section = raw_sec
             section = raw_sec
         else:
             section = last_section
-            
-        content = _s(r[3] if len(r) > 3 else None)
-        method  = _s(r[4] if len(r) > 4 else None)
-        std     = _s(r[5] if len(r) > 5 else None)
-        lower   = _num(r[6] if len(r) > 6 else None)
-        upper   = _num(r[7] if len(r) > 7 else None)
-        unit    = _s(r[8] if len(r) > 8 else None)
+
+        content = _s(_get(r, col_content))
+        method  = _s(_get(r, col_method))
+        std     = _s(_get(r, col_std))
+        lower   = _num(_get(r, col_lower))
+        upper   = _num(_get(r, col_upper))
+        unit    = _s(_get(r, col_unit))
 
         if not section and not content:
             continue
@@ -253,18 +450,18 @@ def parse_raw_sheet(ws) -> MachineData | None:
             v_raw = r[vc] if len(r) > vc else None
             d_raw = r[dc] if len(r) > dc else None
             n = _s(r[nc]) if len(r) > nc else ''
-            
+
             v_is_d = _is_date_val(v_raw)
             d_is_d = _is_date_val(d_raw)
-            
+
             if v_is_d and not d_is_d:
-                # swap!
+                # swap: ngày lọt vào cột giá trị, giá trị lọt vào cột ngày
                 v_final = _s(d_raw)
                 d_final = _fmt_date(v_raw)
             else:
                 v_final = _s(v_raw)
                 d_final = _fmt_date(d_raw) if d_raw else ''
-                
+
             results.append((v_final, d_final, n))
 
         item = ItemData()
@@ -272,18 +469,47 @@ def parse_raw_sheet(ws) -> MachineData | None:
             item.no = int(float(str(no_val))) if no_val is not None else 0
         except Exception:
             item.no = 0
-        item.section  = section
-        item.content  = content
-        item.method   = method
-        item.standard = std
-        item.lower    = lower
-        item.upper    = upper
-        item.unit     = unit
+        item.section   = section
+        item.content   = content
+        item.method    = method
+        item.standard  = std
+        item.lower     = lower
+        item.upper     = upper
+        item.unit      = unit
         item.freq_cols = freq_cols
-        item.results  = results
+        item.results   = results
         machine.items.append(item)
 
+    # ── Deduplicate: chỉ gộp các dòng trùng nhau mà CỘT KẾT QUẢ TRỐNG ─────────
+    # Phân biệt 2 trường hợp:
+    #   A) Trùng key + dòng sau CÓ kết quả   → 3 hạng mục THẬT (3 máy khác nhau) → GIỮ tất cả
+    #   B) Trùng key + dòng sau KHÔNG có kết quả → quên merge ô → BỎ qua dòng dư
+    def _item_key(it: ItemData):
+        return (
+            it.section, it.content, it.method, it.standard,
+            it.lower, it.upper, it.unit,
+            tuple(sorted(it.freq_cols)),
+        )
+
+    def _has_any_result(results: list) -> bool:
+        """Trả về True nếu bất kỳ slot nào trong results có giá trị hoặc ngày."""
+        return any(v or d for (v, d, n) in results)
+
+    deduped: list[ItemData] = []
+    for item in machine.items:
+        if deduped and _item_key(item) == _item_key(deduped[-1]):
+            if _has_any_result(item.results):
+                # Dòng dư CÓ kết quả thật → là hạng mục riêng biệt, giữ lại
+                deduped.append(item)
+            # else: dòng dư KHÔNG có kết quả → quên merge → bỏ qua (không append)
+        else:
+            deduped.append(item)
+    machine.items = deduped
+
+
     return machine if machine.items else None
+
+
 
 
 def _is_excluded_file(filename: str) -> bool:
