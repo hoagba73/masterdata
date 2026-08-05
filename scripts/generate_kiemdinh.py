@@ -155,8 +155,8 @@ def main():
                 last_wonum = wonum + wo_count - 1
                 new_name = f"{output_path.stem} WO từ {wonum}-{last_wonum}{output_path.suffix}"
                 final_output_path = output_path.with_name(new_name)
-                if output_path.exists():
-                    output_path.rename(final_output_path)
+                import os
+                os.replace(str(output_path), str(final_output_path))
                     
             root.after(0, lambda: finish_success(final_output_path))
         except InterruptedError:

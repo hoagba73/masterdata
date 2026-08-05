@@ -749,9 +749,12 @@ def process_wo_sheets(
     cancel_check = None,
 ) -> None:
     import shutil
+    import time
+    t0 = time.time()
 
     def status(msg: str):
-        print(msg)
+        elapsed = time.time() - t0
+        print(f"[{elapsed:5.1f}s] {msg}")
         if progress_callback:
             progress_callback(msg)
         if cancel_check and cancel_check():
@@ -772,15 +775,38 @@ def process_wo_sheets(
             print(f"  Đổi tên sheet '{actual}' → '{canonical}'")
 
     status("Xóa dữ liệu cũ trong 3 sheet...")
+    _WO_HEADERS = [
+        'ASSETNUM', 'DESCRIPTION', 'INSPFORMNUM', 'JPNUM', 'ORGID', 'PMNUM',
+        'SITEID', 'STATUS', 'STATUSDATE', 'WONUM', 'ZATT_FREQUENCY', 'ZATT_WOTYPE',
+        'ACTSTART', 'ACTFINISH', 'REPORTDATE', 'RESULTNUM',
+    ]
+    _NGOK_ROW1 = ['MXAPIINSPRESULT', 'INSPECTIONRESULT', 'Query', '']
+    _NGOK_HEADERS = [
+        'ASSET', 'INSPFORMNUM', 'REFERENCEOBJECT', 'REFERENCEOBJECTID', 'ORGID',
+        'SITEID', 'RESULTNUM', 'INSPFIELDRESULT.TXTRESPONSE',
+        'INSPFIELDRESULT.INSPFIELDNUM', 'INSPFIELDRESULT.INSPQUESTIONNUM',
+        'INSPFIELDRESULT.INSPFORMNUM', 'INSPFIELDRESULT.NUMRESPONSE',
+        'INSPFIELDRESULT.ENTEREDBY', 'INSPFIELDRESULT.ENTEREDDATE',
+    ]
+
     for sheet_name in CANONICAL_SHEETS:
         if sheet_name in wb_out.sheetnames:
             ws = wb_out[sheet_name]
             start_row = 2 if sheet_name == "Import WO" else 3
-            for row in ws.iter_rows(min_row=start_row):
-                for cell in row:
-                    cell.value = None
+            max_row = ws.max_row
+            if max_row >= start_row:
+                ws.delete_rows(start_row, max_row - start_row + 1)
         else:
-            wb_out.create_sheet(sheet_name)
+            ws = wb_out.create_sheet(sheet_name)
+            if sheet_name == "Import WO":
+                for col, h in enumerate(_WO_HEADERS, 1):
+                    ws.cell(row=1, column=col, value=h)
+            elif sheet_name == "KQBD NG OK":
+                for col, h in enumerate(_NGOK_ROW1, 1):
+                    ws.cell(row=1, column=col, value=h)
+                for col, h in enumerate(_NGOK_HEADERS, 1):
+                    ws.cell(row=2, column=col, value=h)
+            print(f"  → Tạo mới sheet '{sheet_name}' với headers chuẩn (file input không có sẵn).")
 
     status("Đang đọc dữ liệu từ file...")
     wb_in = openpyxl.load_workbook(str(input_path), read_only=True, data_only=True)
