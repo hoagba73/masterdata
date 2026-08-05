@@ -31,14 +31,51 @@ def parse_date(value: Any) -> datetime | None:
         except Exception:
             pass
     if isinstance(value, str):
-        # Handle +00:00 or .000 etc
-        val_str = value.split("+")[0].split(".")[0].strip() if "+" in str(value) else value.strip()
-        for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%b.%Y", "%b %Y", "%b-%Y"):
+        # Clean up the string for better parsing
+        val_raw = value.strip()
+        if not val_raw:
+            return None
+            
+        # Handle +00:00 or .000 etc for ISO-like strings
+        val_str = val_raw.split("+")[0].split(".")[0].strip() if "+" in val_raw else val_raw
+        
+        # Comprehensive list of formats to handle almost any reasonable Excel text date
+        extended_formats = (
+            # 4-digit year formats (Vietnam/Euro priority)
+            "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y", "%m-%d-%Y", "%d.%m.%Y", "%m.%d.%Y",
+            "%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d",
+            "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S",
+            "%b %Y", "%b-%Y", "%b.%Y", "%Y %b", "%Y-%b", 
+            "%d %b %Y", "%d-%b-%Y", "%d.%b.%Y", "%d/%b/%Y", "%b %d %Y",
+            "%d%b%Y", "%d%b.%Y", "%d.%b%Y",
+            
+            # 2-digit year formats (Vietnam/Euro priority)
+            "%d/%m/%y", "%m/%d/%y", "%d-%m-%y", "%m-%d-%y", "%d.%m.%y", "%m.%d.%y",
+            "%y-%m-%d", "%y/%m/%d", "%y.%m.%d",
+            "%b %y", "%b-%y", "%b.%y", "%y %b", "%y-%b",
+            "%d %b %y", "%d-%b-%y", "%d.%b.%y", "%d/%b/%y", "%b %d %y",
+            "%d%b%y", "%d%b.%y", "%d.%b%y",
+            
+            # Formats with full month names
+            "%d %B %Y", "%d-%B-%Y", "%B %d %Y",
+            "%d %B %y", "%d-%B-%y", "%B %d %y",
+        )
+        
+        # First try parsing the cleaned ISO string
+        for fmt in extended_formats:
             try:
                 return datetime.strptime(val_str, fmt)
             except ValueError:
                 continue
+                
+        # If that fails, try parsing the raw string (handles cases where dot-stripping messed up dd.Mon.yy)
+        for fmt in extended_formats:
+            try:
+                return datetime.strptime(val_raw, fmt)
+            except ValueError:
+                continue
     return None
+
 
 
 def smart_filter_date(dates: list) -> datetime | None:
@@ -793,7 +830,12 @@ def process_wo_sheets(
                 for cell in row:
                     cell.value = None
         else:
-            wb_out.create_sheet(sheet_name)
+            ws = wb_out.create_sheet(sheet_name)
+            if sheet_name == "Import WO":
+                ws.append(["ASSETNUM", "DESCRIPTION", "INSPFORMNUM", "JPNUM", "ORGID", "PMNUM", "SITEID", "STATUS", "STATUSDATE", "WONUM", "ZATT_FREQUENCY", "ZATT_WOTYPE", "ACTSTART", "ACTFINISH", "REPORTDATE", "RESULTNUM"])
+            elif sheet_name in ["KQBD thông số", "KQBD NG OK"]:
+                ws.append(["MXAPIINSPRESULT", "INSPECTIONRESULT", "Query", 'ASSET IN ["PTF-FM-PEG-DC-68"]'] + [None]*14 + ["INSPFORMNUM", "ASSETNUM", "WONUM"])
+                ws.append(["ASSET", "INSPFORMNUM", "REFERENCEOBJECT", "REFERENCEOBJECTID", "ORGID", "SITEID", "RESULTNUM", "INSPFIELDRESULT.TXTRESPONSE", "INSPFIELDRESULT.INSPFIELDNUM", "INSPFIELDRESULT.INSPQUESTIONNUM", "INSPFIELDRESULT.INSPFORMNUM", "INSPFIELDRESULT.NUMRESPONSE", "INSPFIELDRESULT.ENTEREDBY", "INSPFIELDRESULT.ENTEREDDATE"])
 
     status("Đang đọc dữ liệu từ file...")
     wb_in = openpyxl.load_workbook(str(input_path), read_only=True, data_only=True)
