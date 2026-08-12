@@ -3,3 +3,6 @@ fastapi>=0.115.0
 uvicorn>=0.32.0
 python-multipart>=0.0.12
 oletools>=0.60
+# UI Launcher
+PySide6>=6.7.0
+pyqt-fluent-widgets>=1.7.0
