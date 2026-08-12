@@ -178,32 +178,50 @@ def parse_raw_sheet(ws) -> MachineData | None:
     if len(rows) < 5:
         return None
 
-    # ── Nhận diện tên máy & mã máy (hỗ trợ 2 format) ──────────────────────────
-    # Format cũ  : Row 1 có các ô chứa "Tên máy: ..." và "Mã máy: ..."
-    # Format mới : A1 = tên máy (chuỗi bất kỳ), D1 = mã tài sản (PTF-...)
+    # ── Nhận diện tên máy & mã máy (hỗ trợ đa format) ───────────────────────
+    # Chiến lược:
+    # 1) Duyệt row 1, tìm cell chứa keyword tên máy hoặc mã máy (không phân biệt hoa/thường)
+    # 2) Nếu không tìm đủ, fallback: dùng regex tách mã PTF/NBF/HVN từ bất kỳ cell nào ở row 1
+    import re
+
+    # Regex nhận diện prefix tên máy & mã máy (case-insensitive, flexible spacing)
+    _re_tenMay  = re.compile(r'(tên\s*máy|tên\s*may|tên\s*thiết\s*bị|ten\s*thiet\s*bi)\s*:', re.IGNORECASE)
+    _re_maMay   = re.compile(r'(mã\s*máy|mã\s*may|mã\s*số\s*quản\s*lý|ma\s*may|ma\s*so\s*quan\s*ly)\s*:', re.IGNORECASE)
+    # Regex để tách mã tài sản ra khỏi bất kỳ chuỗi nào
+    _re_assetExtract = re.compile(r'((?:PTF|NBF|HVN)[-_]\S+)', re.IGNORECASE)
+
     r1 = rows[0]
     for cell in r1:
         if cell:
-            s = str(cell)
-            if 'Tên máy' in s and ':' in s:
+            s = str(cell).strip()
+            if _re_tenMay.search(s):
+                # Lấy phần sau dấu ':' đầu tiên
                 machine.machine_name = s.split(':', 1)[-1].strip()
-            elif 'Mã máy' in s and ':' in s:
-                machine.asset_code = s.split(':', 1)[-1].strip()
+            elif _re_maMay.search(s):
+                # Tách mã tài sản ra khỏi chuỗi (bỏ prefix "Mã Máy: " ...)
+                m = _re_assetExtract.search(s)
+                if m:
+                    machine.asset_code = m.group(1).strip()
+                else:
+                    machine.asset_code = s.split(':', 1)[-1].strip()
+            elif _re_assetExtract.match(s):
+                # Cell là mã tài sản thuần (không có prefix)
+                machine.asset_code = s
 
     if not machine.machine_name or not machine.asset_code:
-        # Thử format mới: A1 = tên máy, dò cột có mã tài sản (dạng PTF-... hoặc NBF-...)
-        import re
+        # Fallback: A1 = tên máy, dò toàn bộ row 1 tìm mã tài sản trong chuỗi
         a1 = _s(r1[0]) if r1 and len(r1) > 0 else ''
-        asset_pattern = re.compile(r'^(PTF|NBF|HVN)[-_].+', re.IGNORECASE)
         found_asset = ''
         for cell in r1:
             s = _s(cell)
-            if asset_pattern.match(s):
-                found_asset = s
+            m = _re_assetExtract.search(s)
+            if m:
+                found_asset = m.group(1).strip()
                 break
-        if a1 and found_asset:
+        if not machine.machine_name and a1:
             machine.machine_name = a1.strip()
-            machine.asset_code = found_asset.strip()
+        if not machine.asset_code and found_asset:
+            machine.asset_code = found_asset
 
     if not machine.machine_name or not machine.asset_code:
         return None
